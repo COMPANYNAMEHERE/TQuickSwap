@@ -2,7 +2,6 @@ package dev.tetralights.tquickswap;
 
 import com.mojang.logging.LogUtils;
 import net.minecraft.ChatFormatting;
-import net.minecraft.core.Holder;
 import net.minecraft.core.HolderLookup;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.core.registries.Registries;
@@ -25,12 +24,15 @@ import net.minecraft.world.level.Level;
 import net.minecraft.core.NonNullList;
 import org.slf4j.Logger;
 
+import java.util.Locale;
+
 public class ProfileOps {
     private static final Logger LOGGER = LogUtils.getLogger();
 
     public static void swapTo(ServerPlayer p, ProfileType target, DualStore store){
         ProfileType current = store.last(p.getUUID());
-        LangHelper.ensureLanguageAvailable(p.getServer(), null);
+        String lang = p.clientInformation().language();
+        LangHelper.ensureLanguageAvailable(p.getServer(), lang);
 
         double beforeX = p.getX();
         double beforeY = p.getY();
@@ -42,7 +44,7 @@ public class ProfileOps {
         if (!targetSnapshot.isEmpty()) {
             apply(p, targetNbt);
             if (targetSnapshot.slot().isBackup() && Config.notifyOnBackupRestore()) {
-                p.sendSystemMessage(LangHelper.tr("message.tquickswap.backup_auto",
+                p.sendSystemMessage(LangHelper.tr(p, "message.tquickswap.backup_auto",
                     target.displayName(), targetSnapshot.slot().backupIndex()).withStyle(ChatFormatting.GOLD));
             }
         }
@@ -59,21 +61,27 @@ public class ProfileOps {
         double dz = afterZ - beforeZ;
         double dist = Math.sqrt(dx * dx + dy * dy + dz * dz);
 
+        // Format distance using player's locale if possible, or ROOT
+        Locale locale = (lang != null && !lang.isEmpty()) ? Locale.forLanguageTag(lang.replace('_', '-')) : Locale.ROOT;
+        // Fallback to ROOT if locale is invalid or unavailable
+        if (locale.getLanguage().isEmpty()) locale = Locale.ROOT;
+
+        String distText = String.format(locale, "%.1f", dist);
+        String distLog = String.format(Locale.ROOT, "%.2f", dist);
+
         LOGGER.info("[TQuickSwap] {} swapped {} -> {} | distance: {} blocks",
-            p.getGameProfile().getName(), current, target,
-            String.format(java.util.Locale.ROOT, "%.2f", dist));
+            p.getGameProfile().getName(), current, target, distLog);
 
         SwapMetrics.recordSwap(current, target, dist, targetSnapshot.fromBackup());
 
         if (Config.notifyOnSwap()) {
-            String distText = String.format(java.util.Locale.ROOT, "%.1f", dist);
-        MutableComponent summary = LangHelper.tr("message.tquickswap.swap_summary",
-            target.displayName(), distText)
-            .withStyle(style -> style
-                .withColor(ChatFormatting.AQUA)
-                .withClickEvent(new ClickEvent(ClickEvent.Action.RUN_COMMAND, "/swap menu"))
-                .withHoverEvent(new HoverEvent(HoverEvent.Action.SHOW_TEXT,
-                    LangHelper.tr("command.tquickswap.menu.open_hint"))));
+            MutableComponent summary = LangHelper.tr(p, "message.tquickswap.swap_summary",
+                target.displayName(), distText)
+                .withStyle(style -> style
+                    .withColor(ChatFormatting.AQUA)
+                    .withClickEvent(new ClickEvent(ClickEvent.Action.RUN_COMMAND, "/swap menu"))
+                    .withHoverEvent(new HoverEvent(HoverEvent.Action.SHOW_TEXT,
+                        LangHelper.tr(p, "command.tquickswap.menu.open_hint"))));
             p.sendSystemMessage(summary);
         }
     }
@@ -205,22 +213,6 @@ public class ProfileOps {
         boolean vis = getBooleanOr(t, "visible", true);
         boolean show = getBooleanOr(t, "showIcon", true);
         return new MobEffectInstance(effOpt.get(), dur, amp, amb, vis, show);
-    }
-
-    private static CompoundTag encodeItemStack(ItemStack s, HolderLookup.Provider lookup) {
-        var ops = net.minecraft.resources.RegistryOps.create(net.minecraft.nbt.NbtOps.INSTANCE, lookup);
-        var res = ItemStack.CODEC.encodeStart(ops, s);
-        Tag tag = res.result().orElseGet(CompoundTag::new);
-        if (tag instanceof CompoundTag ct) return ct;
-        CompoundTag wrap = new CompoundTag();
-        wrap.put("v", tag);
-        return wrap;
-    }
-
-    private static ItemStack decodeItemStack(CompoundTag t, HolderLookup.Provider lookup) {
-        var ops = net.minecraft.resources.RegistryOps.create(net.minecraft.nbt.NbtOps.INSTANCE, lookup);
-        var res = ItemStack.CODEC.parse(ops, t);
-        return res.result().orElse(ItemStack.EMPTY);
     }
 
     private static int getIntOr(CompoundTag n, String key, int def) {
