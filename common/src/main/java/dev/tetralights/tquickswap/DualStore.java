@@ -40,7 +40,7 @@ public class DualStore {
         t.setDaemon(true);
         return t;
     });
-    private static final ConcurrentMap<Path, CompletableFuture<Void>> PENDING = new ConcurrentHashMap<>();
+    private static final ConcurrentMap<UUID, CompletableFuture<Void>> PENDING = new ConcurrentHashMap<>();
     private static final ThreadLocal<MessageDigest> DIGEST = ThreadLocal.withInitial(() -> {
         try {
             return MessageDigest.getInstance("SHA-1");
@@ -88,11 +88,11 @@ public class DualStore {
 
     public void save(UUID player, ProfileType profile, CompoundTag data) {
         CompoundTag snapshot = data.copy();
-        enqueue(() -> doSave(player, profile, snapshot));
+        enqueue(player, () -> doSave(player, profile, snapshot));
     }
 
     public LoadedProfile load(UUID player, ProfileType profile) {
-        awaitPending();
+        awaitPending(player);
 
         Path primary = fileFor(player, profile);
         ReadResult main = readCompressed(primary);
@@ -127,7 +127,7 @@ public class DualStore {
     }
 
     public ProfileType last(UUID player) {
-        awaitPending();
+        awaitPending(player);
         Path f = lastFile(player);
         if (Files.exists(f)) {
             try (var in = Files.newInputStream(f)) {
@@ -140,7 +140,7 @@ public class DualStore {
     }
 
     public Optional<Instant> lastModified(UUID player, ProfileType profile) {
-        awaitPending();
+        awaitPending(player);
         try {
             Path f = fileFor(player, profile);
             if (!Files.exists(f)) return Optional.empty();
@@ -153,7 +153,7 @@ public class DualStore {
 
     public Optional<Instant> lastBackupModified(UUID player, ProfileType profile, int slot) {
         if (slot < 1 || slot > 2) return Optional.empty();
-        awaitPending();
+        awaitPending(player);
         try {
             Path f = backupFile(player, profile, slot);
             if (!Files.exists(f)) return Optional.empty();
@@ -166,7 +166,7 @@ public class DualStore {
 
     public Optional<CompoundTag> restoreBackup(UUID player, ProfileType profile, int slot) {
         if (slot < 1 || slot > 2) return Optional.empty();
-        awaitPending();
+        awaitPending(player);
         Path source = backupFile(player, profile, slot);
         ReadResult data = readCompressed(source);
         Slot slotEnum = slot == 1 ? Slot.BACKUP_1 : Slot.BACKUP_2;
@@ -192,8 +192,8 @@ public class DualStore {
         return baseDir.resolve(player.toString() + "-last.nbt");
     }
 
-    private void enqueue(Runnable action) {
-        PENDING.compute(baseDir, (path, future) -> {
+    private void enqueue(UUID player, Runnable action) {
+        PENDING.compute(player, (uuid, future) -> {
             CompletableFuture<Void> tail = future == null ? CompletableFuture.completedFuture(null) : future;
             return tail.thenRunAsync(() -> {
                 try {
@@ -206,8 +206,8 @@ public class DualStore {
         });
     }
 
-    private void awaitPending() {
-        CompletableFuture<Void> pending = PENDING.get(baseDir);
+    private void awaitPending(UUID player) {
+        CompletableFuture<Void> pending = PENDING.get(player);
         if (pending != null) {
             try {
                 pending.join();
