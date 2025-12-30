@@ -17,6 +17,17 @@ java {
     }
 }
 
+dependencies {
+    // expose the minecraft dependency to tests
+    testImplementation project
+    testImplementation platform('org.junit:junit-bom:5.10.0')
+    testImplementation 'org.junit.jupiter:junit-jupiter'
+}
+
+tasks.withType(Test).configureEach {
+    useJUnitPlatform()
+}
+
 tasks.withType(Jar).configureEach {
     archiveBaseName = "${rootProject.ext.archivesBaseName}-common"
 }
