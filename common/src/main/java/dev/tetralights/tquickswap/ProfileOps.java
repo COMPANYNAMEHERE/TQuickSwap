@@ -164,7 +164,10 @@ public class ProfileOps {
     private static CompoundTag saveContainer(Container c, HolderLookup.Provider lookup) {
         NonNullList<ItemStack> items = NonNullList.withSize(c.getContainerSize(), ItemStack.EMPTY);
         for (int i = 0; i < c.getContainerSize(); i++) {
-            items.set(i, c.getItem(i).copy());
+            // Optimization: No need to copy the stack here.
+            // ContainerHelper.saveAllItems reads from the stack to save it, but does not modify it.
+            // This avoids creating defensive copies of every item stack during capture.
+            items.set(i, c.getItem(i));
         }
         CompoundTag tag = new CompoundTag();
         ContainerHelper.saveAllItems(tag, items, lookup);
