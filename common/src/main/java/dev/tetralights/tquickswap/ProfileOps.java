@@ -164,7 +164,10 @@ public class ProfileOps {
     private static CompoundTag saveContainer(Container c, HolderLookup.Provider lookup) {
         NonNullList<ItemStack> items = NonNullList.withSize(c.getContainerSize(), ItemStack.EMPTY);
         for (int i = 0; i < c.getContainerSize(); i++) {
-            items.set(i, c.getItem(i).copy());
+            // Optimization: Use direct reference instead of copy().
+            // ContainerHelper.saveAllItems only reads from the items to write NBT,
+            // so we don't need to defensive copy every stack, saving memory and CPU.
+            items.set(i, c.getItem(i));
         }
         CompoundTag tag = new CompoundTag();
         ContainerHelper.saveAllItems(tag, items, lookup);
