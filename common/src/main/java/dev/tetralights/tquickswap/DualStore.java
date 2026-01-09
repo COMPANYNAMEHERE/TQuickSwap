@@ -87,8 +87,9 @@ public class DualStore {
     }
 
     public void save(UUID player, ProfileType profile, CompoundTag data) {
-        CompoundTag snapshot = data.copy();
-        enqueue(() -> doSave(player, profile, snapshot));
+        // Optimization: removed defensive copy. Caller transfers ownership of 'data'.
+        // This avoids deep copying the entire player profile (expensive) on the main thread.
+        enqueue(() -> doSave(player, profile, data));
     }
 
     public LoadedProfile load(UUID player, ProfileType profile) {
