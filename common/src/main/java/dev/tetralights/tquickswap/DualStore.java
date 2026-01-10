@@ -86,9 +86,15 @@ public class DualStore {
         return new DualStore(base);
     }
 
+    /**
+     * Saves the player profile data.
+     * <p>
+     * Note: This method takes ownership of the {@code data} tag.
+     * The caller must not modify the tag after passing it to this method,
+     * as it is passed to the I/O thread without copying.
+     */
     public void save(UUID player, ProfileType profile, CompoundTag data) {
-        CompoundTag snapshot = data.copy();
-        enqueue(() -> doSave(player, profile, snapshot));
+        enqueue(() -> doSave(player, profile, data));
     }
 
     public LoadedProfile load(UUID player, ProfileType profile) {
