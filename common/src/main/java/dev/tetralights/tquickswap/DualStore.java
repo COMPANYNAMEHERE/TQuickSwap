@@ -87,8 +87,8 @@ public class DualStore {
     }
 
     public void save(UUID player, ProfileType profile, CompoundTag data) {
-        CompoundTag snapshot = data.copy();
-        enqueue(() -> doSave(player, profile, snapshot));
+        // Optimization: Removing defensive copy. Caller (ProfileOps) transfers ownership of the fresh tag.
+        enqueue(() -> doSave(player, profile, data));
     }
 
     public LoadedProfile load(UUID player, ProfileType profile) {
@@ -176,7 +176,9 @@ public class DualStore {
         }
         if (data.data().isEmpty()) return Optional.empty();
         SwapMetrics.recordManualRestore(profile, slotEnum);
-        save(player, profile, data.data().get().copy());
+        // Optimization: Removing defensive copy. Caller (SwapCommands) only reads the result,
+        // and we are passing ownership to save().
+        save(player, profile, data.data().get());
         return data.data();
     }
 
@@ -302,21 +304,23 @@ public class DualStore {
     }
 
     private void writeAtomically(CompoundTag data, Path target) throws IOException {
-        byte[] bytes = compress(data);
+        // Optimization: Stream directly to file with on-the-fly checksum calculation
+        // to avoid ByteArrayOutputStream allocation and copy.
         Path temp = Files.createTempFile(baseDir, "swap-", ".nbt");
-        Files.write(temp, bytes);
+        String checksum;
+        try (var out = Files.newOutputStream(temp);
+             var digestOut = new java.security.DigestOutputStream(out, DIGEST.get())) {
+            digestOut.getMessageDigest().reset();
+            NbtIo.writeCompressed(data, digestOut);
+            checksum = HEX.formatHex(digestOut.getMessageDigest().digest());
+        }
+
         try {
             Files.move(temp, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
         } catch (AtomicMoveNotSupportedException ex) {
             Files.move(temp, target, StandardCopyOption.REPLACE_EXISTING);
         }
-        writeChecksum(target, bytes);
-    }
-
-    private byte[] compress(CompoundTag data) throws IOException {
-        ByteArrayOutputStream out = new ByteArrayOutputStream();
-        NbtIo.writeCompressed(data, out);
-        return out.toByteArray();
+        Files.writeString(checksumPath(target), checksum, StandardCharsets.UTF_8);
     }
 
     private boolean verifyChecksum(Path file, byte[] bytes) throws IOException {
@@ -332,11 +336,6 @@ public class DualStore {
         }
         LOGGER.warn("Checksum mismatch for {} (expected {}, got {})", file.getFileName(), expected, actual);
         return false;
-    }
-
-    private void writeChecksum(Path file, byte[] bytes) throws IOException {
-        String checksum = checksum(bytes);
-        Files.writeString(checksumPath(file), checksum, StandardCharsets.UTF_8);
     }
 
     private String checksum(byte[] bytes) {
