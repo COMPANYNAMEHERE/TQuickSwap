@@ -17,6 +17,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.attribute.FileTime;
+import java.security.DigestOutputStream;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Instant;
@@ -302,21 +303,21 @@ public class DualStore {
     }
 
     private void writeAtomically(CompoundTag data, Path target) throws IOException {
-        byte[] bytes = compress(data);
+        MessageDigest md = DIGEST.get();
+        md.reset();
+
         Path temp = Files.createTempFile(baseDir, "swap-", ".nbt");
-        Files.write(temp, bytes);
+        try (var out = Files.newOutputStream(temp);
+             var dos = new DigestOutputStream(out, md)) {
+            NbtIo.writeCompressed(data, dos);
+        }
+
         try {
             Files.move(temp, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
         } catch (AtomicMoveNotSupportedException ex) {
             Files.move(temp, target, StandardCopyOption.REPLACE_EXISTING);
         }
-        writeChecksum(target, bytes);
-    }
-
-    private byte[] compress(CompoundTag data) throws IOException {
-        ByteArrayOutputStream out = new ByteArrayOutputStream();
-        NbtIo.writeCompressed(data, out);
-        return out.toByteArray();
+        writeChecksum(target, HEX.formatHex(md.digest()));
     }
 
     private boolean verifyChecksum(Path file, byte[] bytes) throws IOException {
@@ -334,8 +335,7 @@ public class DualStore {
         return false;
     }
 
-    private void writeChecksum(Path file, byte[] bytes) throws IOException {
-        String checksum = checksum(bytes);
+    private void writeChecksum(Path file, String checksum) throws IOException {
         Files.writeString(checksumPath(file), checksum, StandardCharsets.UTF_8);
     }
 
