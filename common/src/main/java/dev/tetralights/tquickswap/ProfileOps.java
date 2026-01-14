@@ -164,7 +164,9 @@ public class ProfileOps {
     private static CompoundTag saveContainer(Container c, HolderLookup.Provider lookup) {
         NonNullList<ItemStack> items = NonNullList.withSize(c.getContainerSize(), ItemStack.EMPTY);
         for (int i = 0; i < c.getContainerSize(); i++) {
-            items.set(i, c.getItem(i).copy());
+            // No need to copy the stack here; saveAllItems only reads from it to serialize.
+            // This avoids allocating ~40-70 new ItemStack objects (and their NBT) per swap.
+            items.set(i, c.getItem(i));
         }
         CompoundTag tag = new CompoundTag();
         ContainerHelper.saveAllItems(tag, items, lookup);
