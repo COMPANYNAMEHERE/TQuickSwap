@@ -9,7 +9,6 @@ import net.minecraft.world.level.storage.LevelResource;
 import org.slf4j.Logger;
 
 import java.io.ByteArrayInputStream;
-import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.AtomicMoveNotSupportedException;
@@ -302,21 +301,24 @@ public class DualStore {
     }
 
     private void writeAtomically(CompoundTag data, Path target) throws IOException {
-        byte[] bytes = compress(data);
         Path temp = Files.createTempFile(baseDir, "swap-", ".nbt");
-        Files.write(temp, bytes);
+        MessageDigest md = DIGEST.get();
+        md.reset();
+
+        try (var out = Files.newOutputStream(temp);
+             var buffered = new java.io.BufferedOutputStream(out);
+             var digestOut = new java.security.DigestOutputStream(buffered, md)) {
+            NbtIo.writeCompressed(data, digestOut);
+        }
+
+        String checksum = HEX.formatHex(md.digest());
+
         try {
             Files.move(temp, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
         } catch (AtomicMoveNotSupportedException ex) {
             Files.move(temp, target, StandardCopyOption.REPLACE_EXISTING);
         }
-        writeChecksum(target, bytes);
-    }
-
-    private byte[] compress(CompoundTag data) throws IOException {
-        ByteArrayOutputStream out = new ByteArrayOutputStream();
-        NbtIo.writeCompressed(data, out);
-        return out.toByteArray();
+        Files.writeString(checksumPath(target), checksum, StandardCharsets.UTF_8);
     }
 
     private boolean verifyChecksum(Path file, byte[] bytes) throws IOException {
@@ -332,11 +334,6 @@ public class DualStore {
         }
         LOGGER.warn("Checksum mismatch for {} (expected {}, got {})", file.getFileName(), expected, actual);
         return false;
-    }
-
-    private void writeChecksum(Path file, byte[] bytes) throws IOException {
-        String checksum = checksum(bytes);
-        Files.writeString(checksumPath(file), checksum, StandardCharsets.UTF_8);
     }
 
     private String checksum(byte[] bytes) {
