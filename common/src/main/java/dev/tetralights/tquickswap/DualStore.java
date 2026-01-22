@@ -8,15 +8,20 @@ import net.minecraft.server.MinecraftServer;
 import net.minecraft.world.level.storage.LevelResource;
 import org.slf4j.Logger;
 
-import java.io.ByteArrayInputStream;
-import java.io.ByteArrayOutputStream;
+import java.io.BufferedInputStream;
+import java.io.BufferedOutputStream;
+import java.io.FilterInputStream;
 import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.attribute.FileTime;
+import java.security.DigestInputStream;
+import java.security.DigestOutputStream;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Instant;
@@ -238,16 +243,30 @@ public class DualStore {
         NbtIo.writeCompressed(last, lastPath);
     }
 
+    // Optimized to stream data instead of loading full file to memory
     private ReadResult readCompressed(Path file) {
         if (!Files.exists(file)) return new ReadResult(Optional.empty(), false);
         try {
-            byte[] bytes = Files.readAllBytes(file);
-            boolean checksumOk = verifyChecksum(file, bytes);
-            if (!checksumOk) {
-                return new ReadResult(Optional.empty(), true);
-            }
-            try (var in = new ByteArrayInputStream(bytes)) {
-                CompoundTag tag = NbtIo.readCompressed(in, NbtAccounter.unlimitedHeap());
+            MessageDigest digest = DIGEST.get();
+            digest.reset();
+
+            try (InputStream fileIn = Files.newInputStream(file);
+                 BufferedInputStream bufferedIn = new BufferedInputStream(fileIn);
+                 DigestInputStream digestIn = new DigestInputStream(bufferedIn, digest)) {
+
+                InputStream shield = new CloseShieldInputStream(digestIn);
+                CompoundTag tag = NbtIo.readCompressed(shield, NbtAccounter.unlimitedHeap());
+
+                byte[] buffer = new byte[8192];
+                while (digestIn.read(buffer) != -1) {
+                    // drain
+                }
+
+                String actual = HEX.formatHex(digest.digest());
+                if (!verifyChecksum(file, actual)) {
+                    return new ReadResult(Optional.empty(), true);
+                }
+
                 return new ReadResult(Optional.ofNullable(tag), false);
             }
         } catch (IOException e) {
@@ -301,26 +320,29 @@ public class DualStore {
         }
     }
 
+    // Optimized to stream data, avoiding large byte array allocation
     private void writeAtomically(CompoundTag data, Path target) throws IOException {
-        byte[] bytes = compress(data);
         Path temp = Files.createTempFile(baseDir, "swap-", ".nbt");
-        Files.write(temp, bytes);
+        MessageDigest digest = DIGEST.get();
+        digest.reset();
+
+        try (OutputStream fileOut = Files.newOutputStream(temp);
+             BufferedOutputStream bufferedOut = new BufferedOutputStream(fileOut);
+             DigestOutputStream digestOut = new DigestOutputStream(bufferedOut, digest)) {
+            NbtIo.writeCompressed(data, digestOut);
+        }
+
         try {
             Files.move(temp, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
         } catch (AtomicMoveNotSupportedException ex) {
             Files.move(temp, target, StandardCopyOption.REPLACE_EXISTING);
         }
-        writeChecksum(target, bytes);
+
+        String checksum = HEX.formatHex(digest.digest());
+        writeChecksum(target, checksum);
     }
 
-    private byte[] compress(CompoundTag data) throws IOException {
-        ByteArrayOutputStream out = new ByteArrayOutputStream();
-        NbtIo.writeCompressed(data, out);
-        return out.toByteArray();
-    }
-
-    private boolean verifyChecksum(Path file, byte[] bytes) throws IOException {
-        String actual = checksum(bytes);
+    private boolean verifyChecksum(Path file, String actual) throws IOException {
         Path checksumFile = checksumPath(file);
         if (!Files.exists(checksumFile)) {
             Files.writeString(checksumFile, actual, StandardCharsets.UTF_8);
@@ -334,16 +356,8 @@ public class DualStore {
         return false;
     }
 
-    private void writeChecksum(Path file, byte[] bytes) throws IOException {
-        String checksum = checksum(bytes);
+    private void writeChecksum(Path file, String checksum) throws IOException {
         Files.writeString(checksumPath(file), checksum, StandardCharsets.UTF_8);
-    }
-
-    private String checksum(byte[] bytes) {
-        MessageDigest md = DIGEST.get();
-        md.reset();
-        md.update(bytes);
-        return HEX.formatHex(md.digest());
     }
 
     private Path checksumPath(Path file) {
@@ -355,4 +369,15 @@ public class DualStore {
     }
 
     private record ReadResult(Optional<CompoundTag> data, boolean checksumMismatch) {}
+
+    private static class CloseShieldInputStream extends FilterInputStream {
+        public CloseShieldInputStream(InputStream in) {
+            super(in);
+        }
+
+        @Override
+        public void close() throws IOException {
+            // Do nothing
+        }
+    }
 }
