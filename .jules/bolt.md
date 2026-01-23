@@ -1,0 +1,3 @@
+## 2025-01-27 - Stream-based Checksum Verification Nuances
+**Learning:** When switching from `readAllBytes` + checksum to streaming I/O with on-the-fly checksums, error handling becomes critical. In the buffer approach, reading and verifying are distinct steps. In the streaming approach, parsing errors (e.g. invalid GZIP) interrupt the stream, potentially bypassing the checksum verification logic.
+**Action:** When streaming data with simultaneous processing (like parsing), ensure that processing exceptions are treated appropriately (e.g., as corruption) if the original logic relied on a subsequent checksum check to detect validity.
