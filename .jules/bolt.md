@@ -1,0 +1,3 @@
+## 2025-02-18 - [Defensive Copy Overhead in Minecraft Data Serialization]
+**Learning:** Standard Minecraft methods like `ContainerHelper.saveAllItems` often operate on `NonNullList<ItemStack>` in a read-only manner during serialization. Creating defensive copies of ItemStacks before passing them to such methods is a common anti-pattern that generates significant garbage (allocating new ItemStack objects, deep copying NBT) for no benefit, provided the operation happens synchronously on the main thread where concurrency is not an issue.
+**Action:** Always check if a serialization helper mutates the input. If not, and thread safety is guaranteed by context (e.g., main thread), pass live references to avoid allocation.
