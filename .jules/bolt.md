@@ -1,0 +1,3 @@
+## 2024-05-22 - NBT I/O Streaming with Checksums
+**Learning:** The `DualStore` class was loading entire compressed NBT files into memory `byte[]` just to calculate SHA-1 checksums before/after parsing. This causes significant memory pressure with large player profiles. Using `DigestInputStream` and `DigestOutputStream` allows calculating checksums while streaming the data, but requires careful handling of stream closure (via `FilterInputStream` shield) to ensure `NbtIo` doesn't close the digest stream prematurely before we can drain/verify it.
+**Action:** When working with file-backed data that needs verification, always prefer streaming `Digest` wrappers over `Files.readAllBytes` to minimize heap allocation, especially for potentially large files like NBT.
