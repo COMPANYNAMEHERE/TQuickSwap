@@ -8,15 +8,20 @@ import net.minecraft.server.MinecraftServer;
 import net.minecraft.world.level.storage.LevelResource;
 import org.slf4j.Logger;
 
-import java.io.ByteArrayInputStream;
-import java.io.ByteArrayOutputStream;
+import java.io.BufferedInputStream;
+import java.io.BufferedOutputStream;
+import java.io.FilterInputStream;
 import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.attribute.FileTime;
+import java.security.DigestInputStream;
+import java.security.DigestOutputStream;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Instant;
@@ -240,16 +245,54 @@ public class DualStore {
 
     private ReadResult readCompressed(Path file) {
         if (!Files.exists(file)) return new ReadResult(Optional.empty(), false);
-        try {
-            byte[] bytes = Files.readAllBytes(file);
-            boolean checksumOk = verifyChecksum(file, bytes);
-            if (!checksumOk) {
+
+        Path checksumFile = checksumPath(file);
+        String expected = null;
+        boolean checksumExists = Files.exists(checksumFile);
+        if (checksumExists) {
+            try {
+                expected = Files.readString(checksumFile, StandardCharsets.UTF_8).trim();
+            } catch (IOException ignored) {}
+        }
+
+        MessageDigest md = DIGEST.get();
+        md.reset();
+
+        CompoundTag tag = null;
+        boolean parseFailed = false;
+
+        try (InputStream fin = Files.newInputStream(file);
+             BufferedInputStream bin = new BufferedInputStream(fin);
+             DigestInputStream din = new DigestInputStream(bin, md)) {
+
+            try {
+                tag = NbtIo.readCompressed(new CloseShieldInputStream(din), NbtAccounter.unlimitedHeap());
+            } catch (IOException e) {
+                parseFailed = true;
+            }
+
+            // Drain remaining bytes to ensure full file checksum
+            while (din.read() != -1) {
+                // Consume
+            }
+
+            String actual = HEX.formatHex(md.digest());
+
+            if (!checksumExists) {
+                try {
+                    Files.writeString(checksumFile, actual, StandardCharsets.UTF_8);
+                } catch (IOException ignored) {}
+            } else if (expected != null && !expected.equalsIgnoreCase(actual)) {
+                LOGGER.warn("Checksum mismatch for {} (expected {}, got {})", file.getFileName(), expected, actual);
                 return new ReadResult(Optional.empty(), true);
             }
-            try (var in = new ByteArrayInputStream(bytes)) {
-                CompoundTag tag = NbtIo.readCompressed(in, NbtAccounter.unlimitedHeap());
-                return new ReadResult(Optional.ofNullable(tag), false);
+
+            if (parseFailed) {
+                return new ReadResult(Optional.empty(), false);
             }
+
+            return new ReadResult(Optional.ofNullable(tag), false);
+
         } catch (IOException e) {
             LOGGER.warn("Failed to read profile data {}", file, e);
             return new ReadResult(Optional.empty(), false);
@@ -302,48 +345,24 @@ public class DualStore {
     }
 
     private void writeAtomically(CompoundTag data, Path target) throws IOException {
-        byte[] bytes = compress(data);
         Path temp = Files.createTempFile(baseDir, "swap-", ".nbt");
-        Files.write(temp, bytes);
+        MessageDigest md = DIGEST.get();
+        md.reset();
+
+        try (OutputStream fout = Files.newOutputStream(temp);
+             BufferedOutputStream bout = new BufferedOutputStream(fout);
+             DigestOutputStream dout = new DigestOutputStream(bout, md)) {
+            NbtIo.writeCompressed(data, dout);
+        }
+
         try {
             Files.move(temp, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
         } catch (AtomicMoveNotSupportedException ex) {
             Files.move(temp, target, StandardCopyOption.REPLACE_EXISTING);
         }
-        writeChecksum(target, bytes);
-    }
 
-    private byte[] compress(CompoundTag data) throws IOException {
-        ByteArrayOutputStream out = new ByteArrayOutputStream();
-        NbtIo.writeCompressed(data, out);
-        return out.toByteArray();
-    }
-
-    private boolean verifyChecksum(Path file, byte[] bytes) throws IOException {
-        String actual = checksum(bytes);
-        Path checksumFile = checksumPath(file);
-        if (!Files.exists(checksumFile)) {
-            Files.writeString(checksumFile, actual, StandardCharsets.UTF_8);
-            return true;
-        }
-        String expected = Files.readString(checksumFile, StandardCharsets.UTF_8).trim();
-        if (expected.equalsIgnoreCase(actual)) {
-            return true;
-        }
-        LOGGER.warn("Checksum mismatch for {} (expected {}, got {})", file.getFileName(), expected, actual);
-        return false;
-    }
-
-    private void writeChecksum(Path file, byte[] bytes) throws IOException {
-        String checksum = checksum(bytes);
-        Files.writeString(checksumPath(file), checksum, StandardCharsets.UTF_8);
-    }
-
-    private String checksum(byte[] bytes) {
-        MessageDigest md = DIGEST.get();
-        md.reset();
-        md.update(bytes);
-        return HEX.formatHex(md.digest());
+        String checksum = HEX.formatHex(md.digest());
+        Files.writeString(checksumPath(target), checksum, StandardCharsets.UTF_8);
     }
 
     private Path checksumPath(Path file) {
@@ -355,4 +374,15 @@ public class DualStore {
     }
 
     private record ReadResult(Optional<CompoundTag> data, boolean checksumMismatch) {}
+
+    private static class CloseShieldInputStream extends FilterInputStream {
+        public CloseShieldInputStream(InputStream in) {
+            super(in);
+        }
+
+        @Override
+        public void close() throws IOException {
+            // Do nothing to keep underlying stream open
+        }
+    }
 }
