@@ -86,9 +86,15 @@ public class DualStore {
         return new DualStore(base);
     }
 
+    /**
+     * Enqueues a save operation.
+     * <p>
+     * Note: This method assumes ownership of the provided {@code data} tag. The caller must not modify
+     * the tag after passing it to this method. The tag is passed directly to the background I/O thread
+     * to avoid an expensive defensive copy.
+     */
     public void save(UUID player, ProfileType profile, CompoundTag data) {
-        CompoundTag snapshot = data.copy();
-        enqueue(() -> doSave(player, profile, snapshot));
+        enqueue(() -> doSave(player, profile, data));
     }
 
     public LoadedProfile load(UUID player, ProfileType profile) {
